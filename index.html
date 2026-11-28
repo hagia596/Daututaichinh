@@ -96,7 +96,11 @@ function seed(){
   saveDB();
 }
 if(!DB) seed();
-let me=localStorage.getItem('dttc_me')||null;
+// Chuẩn hoá tên đăng nhập đã lưu trước đây (nếu có): bỏ @ đầu, về chữ thường
+Object.keys(DB.users||{}).forEach(k=>{const nk=k.trim().replace(/^@/,'').toLowerCase();if(nk&&nk!==k){if(!DB.users[nk]){DB.users[nk]=DB.users[k];DB.users[nk]._name=nk}delete DB.users[k]}});
+function normUser(u){return (u||'').trim().replace(/^@/,'').toLowerCase()}
+function isOwner(){return normUser(me)==='hagiabinh'}
+let me=normUser(localStorage.getItem('dttc_me'))||null;
 let tab='market', selSym=DB.companies[0].sym, liveTimer=null, tickPrice={};
 DB.companies.forEach(c=>tickPrice[c.sym]=c.price);
 function user(){return me?DB.users[me]:null}
@@ -389,7 +393,7 @@ function authHTML(){
   <p class="mut">Acc mới bắt đầu với 1.000.000đ, hệ thống random 1 trong 4 công việc (30k/45k/60k/100k/giờ), mỗi acc chỉ 1 việc, không đổi được.</p></div>`;
 }
 function register(){
-  const u=document.getElementById('au').value.trim(),p=document.getElementById('ap').value;
+  const u=normUser(document.getElementById('au').value),p=document.getElementById('ap').value;
   if(!u||p.length<4){alert('Nhập tên đăng nhập và mật khẩu từ 4 ký tự!');return}
   if(DB.users[u]){alert('Tên này đã có người dùng!');return}
   const job=pick(JOBS);
@@ -399,7 +403,7 @@ function register(){
   render();
 }
 function login(){
-  const u=document.getElementById('au').value.trim(),p=document.getElementById('ap').value;
+  const u=normUser(document.getElementById('au').value),p=document.getElementById('ap').value;
   if(!DB.users[u]||DB.users[u].pass!==hash(p)){alert('Sai tên đăng nhập hoặc mật khẩu!');return}
   me=u;localStorage.setItem('dttc_me',u);render();
 }
@@ -712,7 +716,7 @@ buyShop=function(id){_shopOrig(id);const u=user();if(u)checkAchievements(u)};
 createCompany=function(name,sym,capital){const before=(user().companies||[]).length;_createCoOrig(name,sym,capital);const u=user();if(!u)return;const co=DB.companies.find(c=>c.sym===(sym||'').toUpperCase().slice(0,4));if(co)ensureCompany(co);if((u.companies||[]).length>before)checkAchievements(u);saveDB()};
 register=function(){
   const uEl=document.getElementById('au'),pEl=document.getElementById('ap');
-  const u=(uEl&&uEl.value||'').trim(),p=pEl?pEl.value:'';
+  const u=normUser(uEl&&uEl.value||''),p=pEl?pEl.value:'';
   if(!u||p.length<4){alert('Nhập tên đăng nhập và mật khẩu từ 4 ký tự!');return}
   if(DB.users[u]){alert('Tên này đã có người dùng!');return}
   _registerOrig();
@@ -811,15 +815,50 @@ function dailyExtras(){
 }
 const _advanceDayOrig=advanceDay;
 advanceDay=function(){_advanceDayOrig();dailyExtras()};
-/* ---- 16. Nâng tài sản lên 100 tỷ — CHỈ @hagiabinh ---- */
+/* ---- 16. Nâng tài sản lên 100 tỷ — CHỈ @hagiabinh ----
+   Tổng tài sản = tiền mặt + giá trị cổ phiếu (giá thị trường) + tiền gửi
+   ngân hàng + giá trị nhà/xe + giá trị chứng chỉ quỹ. Nút cộng/trừ tiền
+   mặt để tổng về ĐÚNG 100.000.000.000đ (cả khi đang trên mốc: lúc đó phải
+   giảm xuống). Ghi lịch sử "Nâng tổng tài sản lên 100 tỷ", KHÔNG cộng vào
+   weekEarn nên không tính vào bảng kiếm tiền tuần. */
 function boostTo100B(){
-  if(me!=='hagiabinh'){alert('Chức năng nâng tài sản lên 100 tỷ chỉ dành cho tài khoản chủ sàn.');return}
+  if(!isOwner()){alert('Chức năng nâng tài sản lên 100 tỷ chỉ dành cho tài khoản chủ sàn.');return}
   const u=user();if(!u)return;
-  const target=100000000000;const cur=netWorth(u);const diff=target-cur;
-  if(diff<=0){alert('Tài sản của bạn đã >= 100 tỷ rồi!');return}
-  u.cash+=diff;
+  ensureUser(u);
+  const target=100000000000;
+  const cur=netWorth(u);
+  let diff=target-cur;
+  if(diff===0){alert('Tài sản của bạn đã đúng 100 tỷ rồi!');return}
+  if(diff>0){
+    u.cash+=diff;
+  }else{
+    // Cần giảm xuống: đổi tài sản phi tiền mặt thành tiền mặt rồi trừ đi.
+    let excess=-diff,guard=0;
+    while(u.cash<excess&&guard++<50){
+      let progressed=false;
+      if((u.savings||0)>0){const t=Math.min(u.savings,excess-u.cash);u.savings-=t;u.cash+=t;progressed=true}
+      if(u.cash<excess)for(const s in u.holdings){
+        if(u.cash>=excess)break;const c=DB.companies.find(x=>x.sym===s);if(!c||!(u.holdings[s]>0))continue;
+        const q=Math.min(u.holdings[s],Math.ceil((excess-u.cash)/c.price));u.holdings[s]-=q;u.cash+=q*c.price;if(!u.holdings[s])delete u.holdings[s];progressed=true;
+      }
+      if(u.cash<excess)for(const id in (u.assets||{})){
+        if(u.cash>=excess)break;const p=DB.assetPrices[id]||0;if(!p||!(u.assets[id]>0))continue;
+        const q=Math.min(u.assets[id],Math.ceil((excess-u.cash)/p));u.assets[id]-=q;u.cash+=q*p;if(!u.assets[id])delete u.assets[id];progressed=true;
+      }
+      if(u.cash<excess)for(const fid in (u.fundUnits||{})){
+        if(u.cash>=excess)break;const f=DB.funds.find(x=>x.id===fid);if(!f)continue;const nav=fundNAV(f);if(nav<=0||!(u.fundUnits[fid]>0))continue;
+        const q=Math.min(u.fundUnits[fid],Math.ceil((excess-u.cash)/nav));u.fundUnits[fid]-=q;u.cash+=q*nav;if(!u.fundUnits[fid])delete u.fundUnits[fid];progressed=true;
+      }
+      if(!progressed)break;
+    }
+    u.cash-=Math.min(excess,u.cash);
+  }
+  // Điều chỉnh phần lẻ do làm tròn NAV/giá: đảm bảo tổng đúng tuyệt đối.
+  const residual=target-netWorth(u);
+  if(residual!==0)u.cash+=residual;
   DB.trades.unshift({user:me,type:'boost',text:'Nâng tổng tài sản lên 100 tỷ',amount:diff,day:DB.day,time:Date.now()});
   saveDB();render();
+  alert('Đã đưa tổng tài sản về đúng 100 tỷ đồng!');
 }
 
 /* ---- Giao diện mở rộng ---- */
@@ -985,7 +1024,7 @@ function accountHTML(){
   <p>Công việc: <b>${JOBS.find(j=>j.id===u.job).name}</b> — ${fmt(JOBS.find(j=>j.id===u.job).wage)}/giờ (random khi tạo acc, không đổi được)</p>
   <p>Tổng tài sản: <b>${fmt(netWorth(u))}</b> · Tiết kiệm: ${fmt(u.savings||0)} · Vay: ${(u.loans||[]).length} khoản · Tài sản nhà/xe: ${fmt(assetValue(u))}</p>
   <p>Danh hiệu: ${(u.titles||[]).join(', ')||'chưa có'} · Huy hiệu: ${(u.achievements||[]).map(a=>{const d=ACH_DEFS.find(x=>x.id===a);return d?d.name:a}).join(', ')||'chưa có'}</p>
-  ${me==='hagiabinh'?`<div class="card" style="margin:10px 0"><h3>👑 Chủ sàn</h3><p class="mut">Đưa tổng tài sản của bạn về đúng mốc 100 tỷ đồng (ghi vào lịch sử là "Nâng tổng tài sản lên 100 tỷ", không tính vào thu nhập tuần).</p><button class="btn" onclick="boostTo100B()">Nâng tài sản lên 100 tỷ</button></div>`:''}
+  ${isOwner()?`<div class="card" style="margin:10px 0"><h3>👑 Chủ sàn</h3><p class="mut">Đưa tổng tài sản của bạn về đúng mốc 100 tỷ đồng — tăng lên nếu đang dưới mốc, giảm xuống nếu đang trên mốc (ghi vào lịch sử là "Nâng tổng tài sản lên 100 tỷ", không tính vào thu nhập tuần).</p><button class="btn" onclick="boostTo100B()">Nâng tài sản lên 100 tỷ</button></div>`:''}
   <input id="dn" placeholder="Tên hiển thị mới"><button class="btn2" onclick="user().displayName=document.getElementById('dn').value||user().displayName;saveDB();render()">Đổi tên hiển thị</button>
   <div class="row" style="margin-top:10px"><button class="btnR" onclick="me=null;localStorage.removeItem('dttc_me');location.reload()">Đăng xuất</button></div>
   <p class="mut">Tài khoản lưu trên máy này (localStorage). Đăng nhập lại bằng đúng tên + mật khẩu là còn nguyên tiền và cổ phiếu.</p></div>`;
