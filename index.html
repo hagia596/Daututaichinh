@@ -1049,3 +1049,221 @@ migrateDB();
 render();
 </script>
 
+<script>
+/* ==== BACKEND CHUNG — Cloudflare Workers + D1 (có fallback offline) ====
+   Khi đã nhập link Worker (mục Tài khoản), mọi thao tác chung — đăng nhập,
+   bảng giá, làm việc, mua/bán, tạo công ty, chat, vinh danh, nâng 100 tỷ —
+   đều qua API backend, máy nào cũng thấy giống nhau.
+   Khi chưa nối được backend, mọi thứ chạy như cũ bằng localStorage trên
+   máy này và hiện rõ "đang chơi offline riêng máy". */
+let API_URL = (localStorage.getItem('dttc_api_url') || window.API_URL || '').replace(/\/$/, '');
+let API_TOKEN = localStorage.getItem('dttc_token') || null;
+let ONLINE = false, _onlineBoard = null, _syncBusy = false, _apiChecked = false;
+
+async function api(path, opts) {
+  opts = opts || {};
+  const res = await fetch(API_URL + path, {
+    method: opts.method || 'GET',
+    headers: { 'Content-Type': 'application/json', ...(API_TOKEN ? { Authorization: 'Bearer ' + API_TOKEN } : {}), ...(opts.headers || {}) },
+    body: opts.body
+  });
+  const data = await res.json().catch(function () { return {}; });
+  if (!res.ok) throw new Error(data.error || ('Lỗi API ' + res.status));
+  return data;
+}
+async function apiHealth() {
+  if (!API_URL) { ONLINE = false; _apiChecked = true; return false; }
+  try {
+    const ctl = new AbortController();
+    setTimeout(function () { ctl.abort(); }, 6000);
+    const res = await fetch(API_URL + '/api/health', { signal: ctl.signal });
+    const d = await res.json();
+    ONLINE = !!(res.ok && d.ok);
+  } catch (e) { ONLINE = false; }
+  _apiChecked = true;
+  return ONLINE;
+}
+function applyServerUser(u) {
+  if (!u) return;
+  const cur = DB.users[u._name] || {};
+  DB.users[u._name] = Object.assign({}, cur, u, { pass: cur.pass });
+  ensureUser(DB.users[u._name]);
+  saveDB();
+}
+function applyServerCompany(c) {
+  if (!c) return;
+  const o = Object.assign({}, c, { hist: c.hist || [c.price] });
+  ensureCompany(o);
+  const i = DB.companies.findIndex(function (x) { return x.sym === c.sym; });
+  if (i >= 0) DB.companies[i] = o; else DB.companies.push(o);
+  tickPrice[c.sym] = c.price;
+}
+async function syncFromServer() {
+  if (!ONLINE || _syncBusy) return;
+  _syncBusy = true;
+  try {
+    const s = await api('/api/state');
+    if (s.day) DB.day = s.day;
+    if (s.date) DB.date = s.date;
+    if (s.companies) s.companies.forEach(applyServerCompany);
+    if (Array.isArray(s.chat)) DB.chat = s.chat.map(function (m) { return { from: m.from, text: m.text, isBot: m.isBot, time: m.time }; });
+    if (s.funds) DB.funds = s.funds;
+    if (s.cofunds) DB.cofunds = s.cofunds;
+    if (s.assetPrices) DB.assetPrices = s.assetPrices;
+    if (s.events) DB.events = s.events;
+    if (s.bots) DB.bots = s.bots.map(function (b) { return { user: b.user, name: b.name, cash: b.cash, job: b.job, holdings: b.holdings, weekEarn: b.weekEarn, isBot: true }; });
+    if (s.users) s.users.forEach(function (u) {
+      if (u._name === me) return;
+      DB.users[u._name] = Object.assign({}, DB.users[u._name] || {}, u, { pass: (DB.users[u._name] || {}).pass });
+      ensureUser(DB.users[u._name]);
+    });
+    if (s.leaderboard) _onlineBoard = s.leaderboard;
+    if (me && API_TOKEN) {
+      try { const mr = await api('/api/me'); if (mr.user) applyServerUser(mr.user); } catch (e) {}
+    }
+    saveDB();
+  } catch (e) { ONLINE = false; }
+  _syncBusy = false;
+}
+async function pushToServer() {
+  if (!ONLINE || !me || _syncBusy) return;
+  try {
+    const u = user(); if (!u) return;
+    const clean = Object.assign({}, u); delete clean.pass;
+    await api('/api/sync', { method: 'POST', body: JSON.stringify({ user: clean, companies: DB.companies.filter(function (c) { return c.founder === me; }), funds: DB.funds, cofunds: DB.cofunds }) });
+  } catch (e) {}
+}
+function setApiUrl() {
+  const v = (document.getElementById('apiUrl').value || '').trim().replace(/\/$/, '');
+  if (!v || !/^https:\/\//.test(v)) { alert('Nhập link Worker dạng https://daututaichinh-api.xxx.workers.dev'); return; }
+  API_URL = v; localStorage.setItem('dttc_api_url', v);
+  apiHealth().then(async function (ok) {
+    if (ok) { await syncFromServer(); alert('Đã nối backend chung! Từ giờ công ty/tiền/chat thấy chung mọi máy. Hãy đăng nhập lại để chơi trên sàn chung.'); }
+    else alert('Không nối được backend ở link này. Kiểm tra lại: Worker đã deploy chưa, D1 đã bind chưa, link có đúng không?');
+    render();
+  });
+}
+function disconnectApi() {
+  API_URL = ''; ONLINE = false; localStorage.removeItem('dttc_api_url');
+  render();
+}
+
+/* ---- Ghi đè các thao tác chính: online thì qua API, offline thì như cũ ---- */
+const _registerLocal = register, _loginLocal = login, _buyLocal = buy, _sellLocal = sell,
+  _workLocal = workHours, _createCoLocal = createCompany, _sendChatLocal = sendChat,
+  _boostLocal = boostTo100B, _newDayLocal = newDayIfNeeded,
+  _accountLocal = accountHTML, _renderLocal = render;
+
+register = async function () {
+  if (!ONLINE) { _registerLocal(); return; }
+  try {
+    const u = normUser(document.getElementById('au').value), p = document.getElementById('ap').value;
+    if (!u || p.length < 4) { alert('Nhập tên đăng nhập và mật khẩu từ 4 ký tự!'); return; }
+    const d = await api('/api/register', { method: 'POST', body: JSON.stringify({ username: u, password: p }) });
+    API_TOKEN = d.token; localStorage.setItem('dttc_token', d.token);
+    me = u; localStorage.setItem('dttc_me', u);
+    DB.users[u] = d.user; ensureUser(DB.users[u]); saveDB();
+    alert('Tạo acc thành công trên sàn chung! Bạn được random công việc: ' + d.job.name + ' — ' + fmt(d.job.wage) + '/giờ');
+    await syncFromServer(); render();
+  } catch (e) { alert('Đăng ký online lỗi: ' + e.message); }
+};
+login = async function () {
+  if (!ONLINE) { _loginLocal(); return; }
+  try {
+    const u = normUser(document.getElementById('au').value), p = document.getElementById('ap').value;
+    const d = await api('/api/login', { method: 'POST', body: JSON.stringify({ username: u, password: p }) });
+    API_TOKEN = d.token; localStorage.setItem('dttc_token', d.token);
+    me = u; localStorage.setItem('dttc_me', u);
+    applyServerUser(d.user); saveDB();
+    await syncFromServer(); render();
+  } catch (e) { alert('Đăng nhập online lỗi: ' + e.message); }
+};
+buy = async function (sym, qty) {
+  if (!ONLINE) { _buyLocal(sym, qty); return; }
+  try {
+    const d = await api('/api/buy', { method: 'POST', body: JSON.stringify({ sym: sym, qty: qty }) });
+    applyServerUser(d.user); applyServerCompany(d.company); saveDB(); render();
+  } catch (e) { alert(e.message); }
+};
+sell = async function (sym, qty) {
+  if (!ONLINE) { _sellLocal(sym, qty); return; }
+  try {
+    const d = await api('/api/sell', { method: 'POST', body: JSON.stringify({ sym: sym, qty: qty }) });
+    applyServerUser(d.user); applyServerCompany(d.company); saveDB(); render();
+  } catch (e) { alert(e.message); }
+};
+workHours = async function (h) {
+  if (!ONLINE) { _workLocal(h); return; }
+  try {
+    const d = await api('/api/work', { method: 'POST', body: JSON.stringify({ hours: h }) });
+    applyServerUser(d.user); saveDB(); render();
+  } catch (e) { alert(e.message); }
+};
+createCompany = async function (name, sym, capital) {
+  if (!ONLINE) { _createCoLocal(name, sym, capital); return; }
+  try {
+    const d = await api('/api/company/create', { method: 'POST', body: JSON.stringify({ name: name, sym: sym, capital: capital }) });
+    applyServerUser(d.user); applyServerCompany(d.company); saveDB(); render();
+    alert('🎉 Công ty ' + d.company.name + ' (' + d.company.sym + ') đã IPO lên sàn chung — máy nào cũng thấy!');
+  } catch (e) { alert(e.message); }
+};
+sendChat = async function () {
+  if (!ONLINE) { _sendChatLocal(); return; }
+  const v = document.getElementById('chatIn').value.trim();
+  if (!v) return;
+  try { await api('/api/chat/send', { method: 'POST', body: JSON.stringify({ text: v }) }); await syncFromServer(); render(); }
+  catch (e) { alert(e.message); }
+};
+boostTo100B = async function () {
+  if (!ONLINE) { _boostLocal(); return; }
+  try {
+    const d = await api('/api/boost', { method: 'POST', body: JSON.stringify({}) });
+    applyServerUser(d.user); saveDB(); render();
+    alert('Đã đưa tổng tài sản trên sàn chung về đúng 100 tỷ đồng!');
+  } catch (e) { alert(e.message); }
+};
+newDayIfNeeded = function () {
+  if (ONLINE) { syncFromServer(); return; } // server đã sang phiên mới lúc 00:00 JST
+  _newDayLocal();
+};
+accountHTML = function () {
+  const h = _accountLocal();
+  return h + `<div class="card"><h2>🌐 Backend chung (chơi chung 1 sàn)</h2>
+  <p class="mut">Trạng thái: <b>${ONLINE ? '🟢 ĐANG CHƠI CHUNG — đã nối backend' : (_apiChecked ? '🔴 Chưa nối được backend — đang chơi offline riêng máy' : '⚪ Chưa nối backend chung — đang chơi offline riêng máy')}</b></p>
+  <p class="mut">Dán link Worker đã deploy (vd: https://daututaichinh-api.kid1530-n.workers.dev). Xem hướng dẫn tạo Worker + D1 trong file backend/README-BACKEND.md trên GitHub.</p>
+  <input id="apiUrl" placeholder="https://daututaichinh-api.xxx.workers.dev" value="${API_URL}">
+  <div class="row" style="margin-top:8px"><button class="btn" onclick="setApiUrl()">Kết nối backend</button><button class="btn2" onclick="disconnectApi()">Ngắt kết nối</button></div>
+  <p class="mut">Sau khi nối backend, hãy đăng ký/đăng nhập lại để chơi trên sàn chung. Tài khoản offline cũ không tự chuyển sang được.</p></div>`;
+};
+render = function () {
+  _renderLocal();
+  const app = document.getElementById('app');
+  if (!app) return;
+  const old = document.getElementById('apiBar'); if (old) old.remove();
+  const bar = document.createElement('div');
+  bar.id = 'apiBar';
+  bar.className = ONLINE ? 'okbar' : 'banner';
+  bar.style.margin = '10px';
+  bar.textContent = ONLINE
+    ? '🟢 ĐANG CHƠI CHUNG — đã nối backend, công ty/tiền/chat thấy chung mọi máy.'
+    : (API_URL ? '🔴 Backend chưa nối được — đang chơi offline riêng máy. Kiểm tra lại link Worker ở mục Tài khoản.'
+               : '⚪ Chưa nối backend chung — đang chơi offline riêng máy. Vào mục Tài khoản để nhập link Worker.');
+  app.prepend(bar);
+};
+
+/* ---- Khởi động: thử nối backend (nếu đã nhập link), đồng bộ định kỳ ---- */
+(async function () {
+  if (API_URL) {
+    await apiHealth();
+    if (ONLINE) await syncFromServer();
+    render();
+  }
+})();
+setInterval(async function () {
+  if (ONLINE && me) {
+    await pushToServer();
+    await syncFromServer();
+    if (tab === 'market' || tab === 'leaderboard' || tab === 'chat') render();
+  }
+}, 15000);
+</script>

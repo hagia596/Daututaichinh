@@ -1,0 +1,11 @@
+# Cloudflare Workers — Sàn Chứng Khoán Ảo (backend chung)
+name = "daututaichinh-api"
+main = "worker.js"
+compatibility_date = "2026-11-29"
+
+# D1 database chung cho mọi người chơi.
+# Tạo database trước (xem README-BACKEND.md), rồi điền database_id nhận được:
+[[d1_databases]]
+binding = "DB"
+database_name = "daututaichinh-db"
+database_id = "PLACEHOLDER-DIEN-DATABASE-ID-SAU-KHI-TAO-D1"
