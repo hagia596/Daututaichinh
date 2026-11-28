@@ -426,3 +426,587 @@ setInterval(()=>{
 },1000);
 render();
 </script>
+<script>
+/* ==== MỞ RỘNG — giống bản Muse đầy đủ (client-side, localStorage) ==== */
+const ASSETS=[
+ {id:'xemay',name:'Xe máy',price:25000000,rent:200000},
+ {id:'oto',name:'Ô tô',price:800000000,rent:2000000},
+ {id:'canho',name:'Căn hộ chung cư',price:2000000000,rent:3000000},
+ {id:'nhapho',name:'Nhà phố',price:8000000000,rent:10000000},
+ {id:'bietthu',name:'Biệt thự',price:30000000000,rent:30000000}];
+const DISASTER_MAP={
+ 'Bão':{'Vận tải':-5,'Thực phẩm':-3,'Y tế':2,'Năng lượng':-1},
+ 'Hạn hán':{'Thực phẩm':-4,'Nước':-4,'Năng lượng':2,'Y tế':0},
+ 'Dịch bệnh':{'Y tế':5.5,'Bán lẻ':-5.2,'Vận tải':-3,'Thời trang':-2},
+ 'Động đất':{'Bất động sản':-6,'Vận tải':-4,'Y tế':2},
+ 'Lũ lụt':{'Thực phẩm':-6.7,'Vận tải':-7,'Nước':-3,'Y tế':1},
+ 'Tin vui kinh tế':{'Bán lẻ':3,'Bất động sản':3,'Tài chính':2,'Viễn thông':2}};
+const QUEST_DEFS=[
+ {id:'work8',name:'Làm đủ 8 giờ trong ngày',reward:50000,desc:'Làm việc đủ 8h/phiên'},
+ {id:'buy100',name:'Mua 100 cổ phiếu trong ngày',reward:150000,desc:'Mua tổng 100 cp trong phiên'},
+ {id:'profit1m',name:'Chốt lãi 1.000.000đ trong ngày',reward:200000,desc:'Lãi đã chốt từ bán cổ phiếu'},
+ {id:'eat',name:'Mua đồ ăn trong ngày',reward:50000,desc:'Mua suất cơm hoặc giỏ thực phẩm'}];
+const ACH_DEFS=[
+ {id:'openCo',name:'Ông chủ đầu tiên',reward:500000,desc:'Mở 1 công ty lên sàn'},
+ {id:'hold1000',name:'Cá mập nhỏ',reward:1000000,desc:'Giữ tổng 1.000 cổ phiếu'},
+ {id:'worth10m',name:'Triệu phú',reward:2000000,desc:'Tổng tài sản đạt 10.000.000đ'},
+ {id:'worth1b',name:'Tỷ phú',reward:10000000,desc:'Tổng tài sản đạt 1.000.000.000đ'},
+ {id:'winSeason',name:'Vô địch mùa giải',reward:20000000,desc:'Thắng 1 mùa giải tháng'}];
+const SECTOR_PRODUCTS={'Thực phẩm':'Gói thực phẩm','Điện':'Gói điện sinh hoạt','Nước':'Gói nước sạch','Năng lượng':'Gói năng lượng xanh','Y tế':'Gói chăm sóc sức khỏe','Bán lẻ':'Gói mua sắm','Vận tải':'Vé vận tải','Viễn thông':'Gói data 4G','Bất động sản':'Dịch vụ nhà ở','Thời trang':'Gói thời trang','Tài chính':'Gói bảo hiểm','Mới':'Dịch vụ công ty'};
+let viewProfile=null;
+function ensureUser(u){
+  if(!u)return;
+  u.savings=u.savings||0; u.loans=u.loans||[]; u.orders=u.orders||[];
+  u.shorts=u.shorts||[]; u.assets=u.assets||{}; u.fundUnits=u.fundUnits||{};
+  u.quests=u.quests||{day:DB.day,done:{},claimed:{}};
+  u.achievements=u.achievements||[]; u.achClaimed=u.achClaimed||{};
+  u.costBasis=u.costBasis||{}; u.boughtToday=u.boughtToday||0;
+  u.realizedToday=u.realizedToday||0; u.titles=u.titles||[];
+  u.seasonStart=(u.seasonStart===undefined?null:u.seasonStart);
+  u.prevWorth=(u.prevWorth===undefined?null:u.prevWorth);
+  u.avatar=u.avatar||{gender:'nam',skin:'#f2c9a0',hair:'#222',shirt:'#2ea043',pants:'#3355aa',outfit:'Áo thun',outfits:['Áo thun'],house:0,vehicle:null};
+}
+function ensureCompany(c){
+  if(!c)return;
+  c.treasury=c.treasury||0; c.news=c.news||[]; c.employees=c.employees||[];
+  c.debt=c.debt||0; c.revenue=c.revenue||0; c.profit=c.profit||0;
+  c.eps=c.eps||Math.round((c.div||100)*4); c.salesToday=c.salesToday||0;
+  c.newsToday=c.newsToday||0; c.newsDay=c.newsDay||DB.day;
+  c.products=c.products||[{name:SECTOR_PRODUCTS[c.sector]||'Dịch vụ',price:Math.max(50000,Math.round(c.price*5))}];
+  c.ownerWorthPrev=(c.ownerWorthPrev===undefined?null:c.ownerWorthPrev);
+  c.linkImpact=c.linkImpact||0;
+}
+function migrateDB(){
+  if(!DB)return;
+  DB.funds=DB.funds||[]; DB.cofunds=DB.cofunds||[]; DB.maOffers=DB.maOffers||[];
+  DB.seasonHistory=DB.seasonHistory||[]; DB.quarterReports=DB.quarterReports||[];
+  DB.quarter=DB.quarter||{num:1,dayStart:DB.day};
+  DB.assetPrices=DB.assetPrices||{}; ASSETS.forEach(a=>{if(!DB.assetPrices[a.id])DB.assetPrices[a.id]=a.price});
+  DB.season=DB.season||{month:new Date().getMonth(),start:{}};
+  DB.season.start=DB.season.start||{};
+  Object.values(DB.users||{}).forEach(u=>{if(DB.season.start[u._name]===undefined)DB.season.start[u._name]=netWorth(u)});
+  (DB.bots||[]).forEach(b=>{if(DB.season.start[b.user]===undefined)DB.season.start[b.user]=b.cash+Object.entries(b.holdings||{}).reduce((s,[sym,q])=>{const c=DB.companies.find(x=>x.sym===sym);return s+(c?c.price*q:0)},0)});
+  if(!DB.companies.find(c=>c.sym==='ETF')){
+    const top=[...DB.companies].sort((a,b)=>b.price-a.price).slice(0,10);
+    const avg=Math.round(top.reduce((s,c)=>s+c.price,0)/Math.max(1,top.length));
+    DB.companies.push({sym:'ETF',name:'ETF Thị trường VN',sector:'ETF',price:avg,ref:avg,prev:avg,open:avg,high:avg,low:avg,vol:0,change:0,div:150,treasury:0,founder:null,news:[],hist:[avg]});
+  }
+  DB.companies.forEach(ensureCompany);
+  Object.values(DB.users||{}).forEach(ensureUser);
+  (DB.bots||[]).forEach(b=>{b.holdings=b.holdings||{};b.weekEarn=b.weekEarn||0});
+  saveDB();
+}
+migrateDB();
+function assetValue(u){let v=0;for(const id in (u.assets||{})){v+=(u.assets[id]||0)*(DB.assetPrices[id]||0)}return v}
+function fundValue(u){let v=0;for(const fid in (u.fundUnits||{})){const f=DB.funds.find(x=>x.id===fid);if(f)v+=(u.fundUnits[fid]||0)*fundNAV(f)}return v}
+function fundNAV(f){const tot=Object.values(f.units||{}).reduce((a,b)=>a+b,0);if(!tot)return 10000;const hv=Object.entries(f.holdings||{}).reduce((s,[sym,q])=>{const c=DB.companies.find(x=>x.sym===sym);return s+(c?c.price*q:0)},0);return Math.max(100,Math.round(((f.cash||0)+hv)/tot))}
+function netWorth(u){let v=u.cash+(u.savings||0)+assetValue(u)+fundValue(u);for(const s in u.holdings){const c=DB.companies.find(x=>x.sym===s);if(c)v+=u.holdings[s]*c.price}return v}
+function allPlayers(){return [...Object.values(DB.users).map(u=>({key:u._name,name:u.displayName,cash:u.cash,holdings:u.holdings,job:u.job,week:u.weekEarn||0,isBot:false,ref:u})),...DB.bots.map(b=>({key:b.user,name:b.name,cash:b.cash,holdings:b.holdings,job:b.job,week:b.weekEarn||0,isBot:true,ref:b}))]}
+function worthOf(p){let v=p.cash;for(const s in p.holdings){const c=DB.companies.find(x=>x.sym===s);if(c)v+=p.holdings[s]*c.price}return v}
+/* ---- 1. Ngân hàng ---- */
+function bankDeposit(amt){const u=user();amt=Math.floor(amt);if(amt<=0||u.cash<amt){alert('Số tiền không hợp lệ hoặc không đủ tiền!');return}u.cash-=amt;u.savings+=amt;DB.trades.unshift({user:me,type:'bank',text:'Gửi tiết kiệm',amount:-amt,day:DB.day,time:Date.now()});saveDB();render()}
+function bankWithdraw(amt){const u=user();amt=Math.floor(amt);if(amt<=0||u.savings<amt){alert('Số tiền không hợp lệ hoặc tiết kiệm không đủ!');return}u.savings-=amt;u.cash+=amt;saveDB();render()}
+function bankBorrow(amt){const u=user();amt=Math.floor(amt);const max=netWorth(u)*2;if(amt<=0||amt>max){alert('Vay tối đa 2x tài sản = '+fmt(max));return}u.cash+=amt;u.loans.push({amount:amt,due:DB.day+7,rate:0.005});DB.trades.unshift({user:me,type:'loan',text:'Vay ngân hàng',amount:amt,day:DB.day,time:Date.now()});saveDB();render()}
+function bankRepay(i){const u=user();const L=u.loans[i];if(!L)return;if(u.cash<L.amount){alert('Không đủ tiền trả nợ! Cần '+fmt(L.amount));return}u.cash-=L.amount;u.loans.splice(i,1);saveDB();render()}
+function seizeAssets(u,need){
+  let left=need;
+  const takeCash=Math.min(u.cash,left);u.cash-=takeCash;left-=takeCash;
+  for(const s in u.holdings){if(left<=0)break;const c=DB.companies.find(x=>x.sym===s);if(!c)continue;const val=u.holdings[s]*c.price;const q=Math.min(u.holdings[s],Math.ceil(left/c.price));u.holdings[s]-=q;left-=q*c.price;if(!u.holdings[s])delete u.holdings[s]}
+  for(const id in u.assets){if(left<=0)break;const p=DB.assetPrices[id]||0;const q=Math.min(u.assets[id],Math.ceil(left/p));u.assets[id]-=q;left-=q*p;if(!u.assets[id])delete u.assets[id]}
+  if(left>0&&u.avatar.vehicle){u.avatar.vehicle=null;left-=25000000}
+  if(left>0&&u.avatar.house){u.avatar.house=0;left-=50000000}
+  return left;
+}
+function bankrupt(u,key){if(DB.users[key]){delete DB.users[key]}if(me===key){me=null;localStorage.removeItem('dttc_me')}alert('Tài khoản @'+key+' đã PHÁ SẢN và bị xóa vì nợ ngân hàng quá hạn không trả nổi!')}
+/* ---- 2. Nhiệm vụ & thành tựu ---- */
+function questDone(u,id){
+  if(id==='work8')return (u.workToday||0)>=8;
+  if(id==='buy100')return (u.boughtToday||0)>=100;
+  if(id==='profit1m')return (u.realizedToday||0)>=1000000;
+  if(id==='eat')return !!u.ateToday;
+  return false;
+}
+function claimQuest(id){const u=user();if(u.quests.day!==DB.day){u.quests={day:DB.day,done:{},claimed:{}}}const q=QUEST_DEFS.find(x=>x.id===id);if(!q||u.quests.claimed[id])return;if(!questDone(u,id)){alert('Chưa hoàn thành nhiệm vụ này!');return}u.quests.claimed[id]=true;u.cash+=q.reward;u.weekEarn=(u.weekEarn||0)+q.reward;saveDB();render()}
+function checkAchievements(u){
+  if(!u||u._name===undefined)return;
+  const totalShares=Object.values(u.holdings||{}).reduce((a,b)=>a+b,0);
+  const w=netWorth(u);
+  const tests={openCo:(u.companies||[]).length>0,hold1000:totalShares>=1000,worth10m:w>=10000000,worth1b:w>=1000000000,winSeason:(u.titles||[]).length>0};
+  for(const id in tests){if(tests[id]&&!u.achievements.includes(id))u.achievements.push(id)}
+}
+function claimAch(id){const u=user();const a=ACH_DEFS.find(x=>x.id===id);if(!a||!u.achievements.includes(id)||u.achClaimed[id])return;u.achClaimed[id]=true;u.cash+=a.reward;saveDB();render()}
+
+/* ---- 3. Lệnh chờ ---- */
+function placeOrder(sym,type,price,qty){const u=user();price=Math.floor(price);qty=Math.floor(qty);if(price<=0||qty<=0){alert('Nhập giá và số lượng hợp lệ!');return}
+ if(type==='limit'){const cost=price*qty*1.0015;if(u.cash<cost){alert('Không đủ tiền đặt mua giới hạn! Cần '+fmt(cost));return}}
+ else{if((u.holdings[sym]||0)<qty){alert('Bạn không đủ cổ phiếu để đặt lệnh bán!');return}}
+ u.orders.push({id:'o'+Date.now()+Math.floor(Math.random()*999),sym,type,price,qty});saveDB();render()}
+function cancelOrder(id){const u=user();u.orders=u.orders.filter(o=>o.id!==id);saveDB();render()}
+function checkOrders(){
+  const u=user();if(!u||!u.orders.length)return;
+  let changed=false;
+  u.orders=u.orders.filter(o=>{
+    const c=DB.companies.find(x=>x.sym===o.sym);if(!c)return true;
+    const p=tickPrice[o.sym]||c.price;
+    if(o.type==='limit'&&p<=o.price){const cost=p*o.qty*1.0015;if(u.cash>=cost){u.cash-=cost;u.holdings[o.sym]=(u.holdings[o.sym]||0)+o.qty;u.costBasis[o.sym]=p;u.boughtToday=(u.boughtToday||0)+o.qty;DB.trades.unshift({user:me,type:'buy',text:'Lệnh giới hạn mua '+o.qty+' cp '+o.sym+' @'+fmt(p),amount:-cost,day:DB.day,time:Date.now()});changed=true;return false}return true}
+    if((o.type==='stoploss'||o.type==='takeprofit')&&((o.type==='stoploss'&&p<=o.price)||(o.type==='takeprofit'&&p>=o.price))){
+      if(u.sellLockUntil&&u.sellLockUntil>=DB.day&&c.founder===me)return true;
+      const q=Math.min(o.qty,u.holdings[o.sym]||0);if(q<=0)return false;
+      const gain=p*q*0.9985;const avg=u.costBasis[o.sym]||p;u.realizedToday=(u.realizedToday||0)+q*(p-avg);
+      u.cash+=gain;u.holdings[o.sym]-=q;if(!u.holdings[o.sym])delete u.holdings[o.sym];
+      DB.trades.unshift({user:me,type:'sell',text:(o.type==='stoploss'?'Cắt lỗ ':'Chốt lời ')+q+' cp '+o.sym+' @'+fmt(p),amount:gain,day:DB.day,time:Date.now()});changed=true;return false}
+    return true;
+  });
+  if(changed){saveDB();if(tab==='detail'||tab==='portfolio')render()}
+}
+/* ---- 7. Bán khống & hợp đồng tương lai ---- */
+function openDeriv(sym,kind,qty,lev){const u=user();const c=DB.companies.find(x=>x.sym===sym);qty=Math.floor(qty);lev=Math.max(1,Math.min(10,lev||1));if(qty<=0){alert('Nhập số lượng!');return}
+ const margin=Math.round(c.price*qty/lev);if(u.cash<margin){alert('Cần ký quỹ '+fmt(margin)+' (đòn bẩy x'+lev+')');return}
+ u.cash-=margin;u.shorts.push({id:'d'+Date.now(),sym,kind,qty,entry:c.price,lev,margin});saveDB();render()}
+function closeDeriv(id){const u=user();const i=u.shorts.findIndex(d=>d.id===id);if(i<0)return;const d=u.shorts[i];const c=DB.companies.find(x=>x.sym===d.sym);const p=c.price;
+ const pnl=d.kind==='short'?(d.entry-p)*d.qty:(p-d.entry)*d.qty;
+ u.cash+=d.margin+pnl;u.realizedToday=(u.realizedToday||0)+pnl;
+ DB.trades.unshift({user:me,type:'deriv',text:'Đóng '+(d.kind==='short'?'bán khống':'hợp đồng tương lai')+' '+d.qty+' cp '+d.sym,amount:d.margin+pnl,day:DB.day,time:Date.now()});
+ u.shorts.splice(i,1);saveDB();render()}
+function checkLiquidation(u){let changed=false;(u.shorts||[]).forEach(d=>{const c=DB.companies.find(x=>x.sym===d.sym);if(!c)return;const pnl=d.kind==='short'?(d.entry-c.price)*d.qty:(c.price-d.entry)*d.qty;if(pnl<=-0.9*d.margin){u.cash+=Math.max(0,d.margin+pnl);u.realizedToday=(u.realizedToday||0)+pnl;changed=true}});if(changed){u.shorts=u.shorts.filter(d=>{const c=DB.companies.find(x=>x.sym===d.sym);if(!c)return true;const pnl=d.kind==='short'?(d.entry-c.price)*d.qty:(c.price-d.entry)*d.qty;return pnl>-0.9*d.margin});if(me&&u._name===me)alert('⚠ Một vị thế của bạn đã bị THANH LÝ BẮT BUỘC vì lỗ 90% ký quỹ!')}}
+/* ---- 6. M&A ---- */
+function makeOffer(targetSym,type,price){const u=user();const t=DB.companies.find(x=>x.sym===targetSym);if(!t){alert('Không tìm thấy công ty!');return}
+ const mine=(u.companies||[])[0];if(!mine){alert('Bạn cần có công ty của mình để thâu tóm!');return}
+ price=Math.floor(price);if(price<=0){alert('Nhập giá chào mua!');return}
+ DB.maOffers.push({id:'m'+Date.now(),target:targetSym,buyer:mine,buyerUser:me,type,price,status:'pending',day:DB.day});saveDB();render()}
+function respondOffer(id,ok){const o=DB.maOffers.find(x=>x.id===id);if(!o)return;const t=DB.companies.find(x=>x.sym===o.target);if(!t){o.status='done';saveDB();render();return}
+ if(!ok){o.status='rejected';saveDB();render();return}
+ o.status='accepted';
+ const buyer=DB.companies.find(x=>x.sym===o.buyer);
+ Object.values(DB.users).forEach(u=>{const q=u.holdings[o.target]||0;if(q>0){u.cash+=q*o.price;delete u.holdings[o.target];if(u.companies)u.companies=u.companies.filter(s=>s!==o.target)}});
+ DB.bots.forEach(b=>{const q=b.holdings[o.target]||0;if(q>0){b.cash+=q*o.price;delete b.holdings[o.target]}});
+ if(buyer)buyer.treasury=(buyer.treasury||0)+(t.treasury||0);
+ DB.companies=DB.companies.filter(c=>c.sym!==o.target);
+ DB.trades.unshift({user:o.buyerUser,type:'ma',text:'Thâu tóm '+o.target+' giá '+fmt(o.price)+'/cp',amount:0,day:DB.day,time:Date.now()});
+ saveDB();render()}
+function forceTakeover(sym){const u=user();const c=DB.companies.find(x=>x.sym===sym);if(!c)return;const total=Object.values(DB.users).reduce((s,uu)=>s+(uu.holdings[sym]||0),0)+DB.bots.reduce((s,b)=>s+(b.holdings[sym]||0),0);
+ const mine=u.holdings[sym]||0;if(total>0&&mine/total<=0.5){alert('Bạn chỉ nắm '+Math.round(mine/Math.max(1,total)*100)+'% — cần >50% mới đòi quyền kiểm soát!');return}
+ alert('Bạn đã nắm quyền kiểm soát '+sym+'! Giờ bạn là chủ công ty này.');c.founder=me;if(!u.companies.includes(sym))u.companies.push(sym);saveDB();render()}
+/* ---- 8. Thuê nhân viên ---- */
+function hireEmployee(sym,who,skill){const u=user();const c=DB.companies.find(x=>x.sym===sym);if(!c||c.founder!==me){alert('Chỉ chủ công ty mới thuê được!');return}
+ skill=Math.max(1,Math.min(10,skill||5));const salary=skill*200000;
+ c.employees.push({who,skill,salary});saveDB();render()}
+function fireEmployee(sym,i){const c=DB.companies.find(x=>x.sym===sym);if(!c)return;c.employees.splice(i,1);saveDB();render()}
+/* ---- 9. Quỹ đầu tư & ETF ---- */
+function createFund(name){const u=user();name=(name||'').trim();if(!name){alert('Nhập tên quỹ!');return}
+ DB.funds.push({id:'f'+Date.now(),name,manager:me,cash:0,units:{},holdings:{}});saveDB();render()}
+function fundContribute(fid,amt){const u=user();const f=DB.funds.find(x=>x.id===fid);if(!f)return;amt=Math.floor(amt);if(amt<=0||u.cash<amt){alert('Không đủ tiền góp quỹ!');return}
+ const nav=fundNAV(f);const units=Math.floor(amt/nav);if(units<=0){alert('Số tiền quá nhỏ so với NAV '+fmt(nav));return}
+ u.cash-=amt;f.cash+=amt;f.units[me]=(f.units[me]||0)+units;u.fundUnits[fid]=(u.fundUnits[fid]||0)+units;saveDB();render()}
+function fundRedeem(fid,units){const u=user();const f=DB.funds.find(x=>x.id===fid);if(!f)return;units=Math.min(Math.floor(units),(u.fundUnits[fid]||0));if(units<=0){alert('Bạn không có chứng chỉ quỹ này!');return}
+ const nav=fundNAV(f);const amt=units*nav;if(f.cash<amt){alert('Quỹ không đủ tiền mặt để rút!');return}
+ f.cash-=amt;f.units[me]-=units;if(!f.units[me])delete f.units[me];u.fundUnits[fid]-=units;if(!u.fundUnits[fid])delete u.fundUnits[fid];u.cash+=amt;saveDB();render()}
+function fundTrade(fid,sym,qty){const f=DB.funds.find(x=>x.id===fid);if(!f||f.manager!==me){alert('Chỉ quản lý quỹ mới giao dịch thay!');return}
+ const c=DB.companies.find(x=>x.sym===sym);qty=Math.floor(qty);const cost=c.price*qty*1.0015;if(f.cash<cost){alert('Quỹ không đủ tiền!');return}
+ f.cash-=cost;f.holdings[sym]=(f.holdings[sym]||0)+qty;saveDB();render()}
+/* ---- 11. Góp vốn chung ---- */
+function createCofund(name,sym,capital){const u=user();name=(name||'').trim();sym=(sym||'').toUpperCase().slice(0,4);
+ if(!name||!sym||DB.companies.find(c=>c.sym===sym)||DB.cofunds.find(c=>c.sym===sym)){alert('Tên/mã không hợp lệ hoặc đã có!');return}
+ capital=Math.floor(capital);if(capital<=0){alert('Nhập vốn điều lệ!');return}
+ DB.cofunds.push({id:'cf'+Date.now(),name,sym,capital,raised:0,contributors:{},status:'open',creator:me});saveDB();render()}
+function contributeCofund(id,amt){const u=user();const cf=DB.cofunds.find(x=>x.id===id);if(!cf||cf.status!=='open')return;amt=Math.floor(amt);if(amt<=0||u.cash<amt){alert('Không đủ tiền góp vốn!');return}
+ u.cash-=amt;cf.raised+=amt;cf.contributors[me]=(cf.contributors[me]||0)+amt;
+ if(cf.raised>=cf.capital*0.2){
+   cf.status='ipo';
+   const price=Math.round(cf.capital/10000);
+   DB.companies.push({sym:cf.sym,name:cf.name,sector:'Mới',price,ref:price,prev:price,open:price,high:price,low:price,vol:0,change:0,div:100,treasury:cf.raised,founder:cf.creator,news:[],hist:[price]});
+   const co=DB.companies[DB.companies.length-1];ensureCompany(co);
+   for(const who in cf.contributors){const uu=DB.users[who];if(!uu)continue;const share=Math.floor(5100*cf.contributors[who]/cf.raised);uu.holdings[cf.sym]=(uu.holdings[cf.sym]||0)+share;uu.companies=uu.companies||[];if(!uu.companies.includes(cf.sym))uu.companies.push(cf.sym)}
+   alert('🎉 Góp vốn đủ 20%! Công ty '+cf.name+' ('+cf.sym+') đã IPO lên sàn, 51% cổ phần sáng lập chia theo tỷ lệ góp vốn.');
+ }
+ saveDB();render()}
+/* ---- 5. Chợ nhà & xe ---- */
+function buyAsset(id,qty){const u=user();qty=Math.floor(qty)||1;const p=DB.assetPrices[id];const cost=p*qty;if(u.cash<cost){alert('Không đủ tiền! Cần '+fmt(cost));return}
+ u.cash-=cost;u.assets[id]=(u.assets[id]||0)+qty;saveDB();render()}
+function sellAsset(id,qty){const u=user();qty=Math.min(Math.floor(qty)||1,u.assets[id]||0);if(qty<=0){alert('Bạn không có tài sản này!');return}
+ const gain=DB.assetPrices[id]*qty;u.assets[id]-=qty;if(!u.assets[id])delete u.assets[id];u.cash+=gain;saveDB();render()}
+/* ---- 15. Sản phẩm công ty + tin tức (ghi đè bản cũ) ---- */
+function buyProduct(sym){const u=user();const c=DB.companies.find(x=>x.sym===sym);if(!c)return;const p=c.products[0];if(u.cash<p.price){alert('Không đủ tiền mua '+p.name+'!');return}
+ u.cash-=p.price;c.treasury=(c.treasury||0)+Math.round(p.price*0.4);c.revenue=(c.revenue||0)+p.price;c.salesToday=(c.salesToday||0)+1;
+ c.price=Math.min(c.ref*1.07,Math.round(c.price*1.001));
+ DB.trades.unshift({user:me,type:'shop',text:'Mua '+p.name+' của '+sym,amount:-p.price,day:DB.day,time:Date.now()});saveDB();render()}
+function postNews(sym,good,title){
+  const u=user();if(!u)return;const c=DB.companies.find(x=>x.sym===sym);if(!c)return;
+  if(c.founder!==me){alert('Chỉ chủ công ty mới đăng tin!');return}
+  if(c.newsDay!==DB.day){c.newsDay=DB.day;c.newsToday=0}
+  if(c.newsToday>=2){alert('Mỗi công ty tối đa 2 tin/phiên!');return}
+  const fee=Math.min(10000000,Math.max(100000,Math.round(c.price*10000*0.002)));
+  if((c.treasury||0)<fee){alert('Quỹ công ty không đủ phí đăng tin '+fmt(fee)+'. Hãy bơm vốn trước.');return}
+  c.treasury-=fee;
+  const recent=c.news.filter(n=>DB.day-n.day<=2).length;
+  let impact=good?rnd(0.02,0.06):-rnd(0.02,0.06);
+  impact=impact/Math.pow(2,recent);
+  c.price=Math.max(c.ref*0.93,Math.min(c.ref*1.07,Math.round(c.price*(1+impact))));
+  c.news.unshift({title:title||(good?'Tin tốt':'Tin xấu'),good,impact:Math.round(impact*1000)/10,day:DB.day,by:u.displayName,fee});
+  c.newsToday++;
+  if(good){u.sellLockUntil=DB.day+1}
+  saveDB();render();
+}
+
+/* ---- NẾN 1 GIÂY (như bản Muse) ---- */
+const candles={};
+function nowHMS(){const d=new Date();return [d.getHours(),d.getMinutes(),d.getSeconds()].map(x=>String(x).padStart(2,'0')).join(':')}
+function initCandles(sym){if(candles[sym]&&candles[sym].length)return;const c=DB.companies.find(x=>x.sym===sym);if(!c)return;const p=tickPrice[sym]||c.price;candles[sym]=[{t:nowHMS(),o:p,h:p,l:p,c:p}]}
+function candleTick(){
+  const now=nowHMS();
+  DB.companies.forEach(c=>{
+    const p=Math.max(c.ref*0.93,Math.min(c.ref*1.07,tickPrice[c.sym]||c.price));
+    initCandles(c.sym);
+    const arr=candles[c.sym];
+    const last=arr[arr.length-1];
+    if(last&&last.t!==now){
+      last.c=p; last.h=Math.max(last.h,p); last.l=Math.min(last.l,p);
+      arr.push({t:now,o:p,h:p,l:p,c:p});
+      if(arr.length>60)arr.shift();
+    } else if(last){ last.c=p; last.h=Math.max(last.h,p); last.l=Math.min(last.l,p); }
+    c.price=p; // giá giao dịch lấy theo nến giây mới nhất
+  });
+  checkOrders();
+  const lp=document.getElementById('liveP');if(lp)lp.textContent=fmt(tickPrice[selSym]||0);
+  if(tab==='detail')drawChart();
+}
+function drawChart(){
+  const cv=document.getElementById('chart');if(!cv)return;const ctx=cv.getContext('2d');
+  const c=DB.companies.find(x=>x.sym===selSym);if(!c)return;
+  initCandles(selSym);
+  const data=candles[selSym].slice(-40);
+  const w=cv.width=cv.offsetWidth*2,h=cv.height=360;ctx.clearRect(0,0,w,h);
+  let min=Infinity,max=-Infinity;data.forEach(k=>{min=Math.min(min,k.l);max=Math.max(max,k.h)});
+  if(!isFinite(min)){min=c.price*0.99;max=c.price*1.01}
+  const pad=(max-min)*0.05||1;min-=pad;max+=pad;
+  ctx.strokeStyle='#2a3342';ctx.beginPath();
+  for(let i=0;i<5;i++){const y=h*i/4;ctx.moveTo(0,y);ctx.lineTo(w,y)}ctx.stroke();
+  const bw=w/Math.max(1,data.length);
+  data.forEach((k,i)=>{
+    const x=i*bw+bw/2, yO=h-(k.o-min)/(max-min)*h, yC=h-(k.c-min)/(max-min)*h, yH=h-(k.h-min)/(max-min)*h, yL=h-(k.l-min)/(max-min)*h;
+    const up=k.c>=k.o; ctx.strokeStyle=up?'#2ea043':'#f85149'; ctx.fillStyle=up?'#2ea043':'#f85149'; ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(x,yH);ctx.lineTo(x,yL);ctx.stroke();
+    const bh=Math.max(3,Math.abs(yC-yO));
+    ctx.fillRect(x-bw*0.32,Math.min(yO,yC),bw*0.64,bh);
+    if(i%10===0||i===data.length-1){ctx.fillStyle='#8b949e';ctx.font='20px sans-serif';ctx.fillText(k.t,x-20,h-8)}
+  });
+  ctx.fillStyle='#e6edf3';ctx.font='bold 26px sans-serif';
+  ctx.fillText(fmt(c.price)+'  ·  nến 1 giây · '+nowHMS(),10,32);
+}
+/* ---- Ghi đè: mua/bán theo dõi cost basis, nhiệm vụ, chốt lãi ---- */
+const _buyOrig=buy, _sellOrig=sell, _workOrig=workHours, _shopOrig=buyShop, _createCoOrig=createCompany, _registerOrig=register;
+buy=function(sym,qty){const u=user();if(!u)return;const c=DB.companies.find(x=>x.sym===sym);const before=u.holdings[sym]||0;const priceBefore=c.price;
+  _buyOrig(sym,qty);
+  const after=user()?user().holdings[sym]||0:0;const got=after-before;
+  if(got>0){const uu=user();const prevAvg=uu.costBasis[sym]||priceBefore;uu.costBasis[sym]=Math.round((prevAvg*before+priceBefore*got)/Math.max(1,after));uu.boughtToday=(uu.boughtToday||0)+got;checkAchievements(uu);saveDB()}
+};
+sell=function(sym,qty){const u=user();if(!u)return;const c=DB.companies.find(x=>x.sym===sym);
+  if(u.sellLockUntil&&u.sellLockUntil>=DB.day&&c.founder===me){alert('Bạn đang bị khóa bán '+sym+' tới hết phiên '+u.sellLockUntil+' (chống thao túng sau khi đăng tin tốt).');return}
+  const before=u.holdings[sym]||0;const avg=u.costBasis[sym]||c.price;
+  _sellOrig(sym,qty);
+  const uu=user();if(!uu)return;const sold=before-(uu.holdings[sym]||0);
+  if(sold>0){uu.realizedToday=(uu.realizedToday||0)+sold*(c.price-avg);if(!uu.holdings[sym])delete uu.costBasis[sym];checkAchievements(uu);saveDB()}
+};
+workHours=function(h){_workOrig(h);const u=user();if(u)checkAchievements(u)};
+buyShop=function(id){_shopOrig(id);const u=user();if(u)checkAchievements(u)};
+createCompany=function(name,sym,capital){const before=(user().companies||[]).length;_createCoOrig(name,sym,capital);const u=user();if(!u)return;const co=DB.companies.find(c=>c.sym===(sym||'').toUpperCase().slice(0,4));if(co)ensureCompany(co);if((u.companies||[]).length>before)checkAchievements(u);saveDB()};
+register=function(){
+  const uEl=document.getElementById('au'),pEl=document.getElementById('ap');
+  const u=(uEl&&uEl.value||'').trim(),p=pEl?pEl.value:'';
+  if(!u||p.length<4){alert('Nhập tên đăng nhập và mật khẩu từ 4 ký tự!');return}
+  if(DB.users[u]){alert('Tên này đã có người dùng!');return}
+  _registerOrig();
+  if(DB.users[u]){ensureUser(DB.users[u]);DB.users[u].seasonStart=netWorth(DB.users[u]);DB.users[u].prevWorth=netWorth(DB.users[u]);saveDB();render()}
+};
+/* ---- Xử lý cuối phiên: ngân hàng, thuê, quỹ, mùa, quý, thiên tai, liên kết chủ ---- */
+function closeSeason(){
+  const players=allPlayers();
+  const ranked=players.map(p=>{const start=(DB.season.start[p.key]!==undefined&&DB.season.start[p.key]!==null)?DB.season.start[p.key]:worthOf(p);return {key:p.key,name:p.name,isBot:p.isBot,growth:start>0?(worthOf(p)-start)/start:0,worth:worthOf(p)}}).sort((a,b)=>b.growth-a.growth);
+  const prizes=[10000000,5000000,2000000],titles=['Vô địch','Á quân','Quý quân'];
+  ranked.slice(0,3).forEach((r,i)=>{const uu=DB.users[r.key];if(uu){uu.cash+=prizes[i];if(!uu.titles.includes(titles[i]))uu.titles.push(titles[i]);checkAchievements(uu)}});
+  DB.seasonHistory.unshift({month:DB.season.month,top:ranked.slice(0,3)});
+  DB.season={month:new Date().getMonth(),start:{}};
+  players.forEach(p=>{DB.season.start[p.key]=worthOf(p)});
+  if(DB.users[me])DB.users[me].seasonStart=worthOf({cash:user().cash,holdings:user().holdings});
+}
+function dailyExtras(){
+  // 4. Mùa giải: đổi tháng -> chốt mùa
+  if(new Date().getMonth()!==DB.season.month)closeSeason();
+  // 10. Quý: 30 phiên = 1 quý
+  if(DB.day>DB.quarter.dayStart+29){
+    DB.quarterReports.unshift({quarter:DB.quarter.num,day:DB.day,companies:DB.companies.map(c=>({sym:c.sym,revenue:c.revenue,profit:c.profit,debt:c.debt,eps:c.eps}))});
+    DB.quarter={num:DB.quarter.num+1,dayStart:DB.day};
+    DB.companies.forEach(c=>{c.revenue=0;c.profit=0});
+  }
+  // 1. Ngân hàng: lãi tiết kiệm, lãi vay, quá hạn tịch thu / phá sản
+  Object.keys(DB.users).forEach(key=>{
+    const u=DB.users[key];if(!u)return;
+    if(u.savings>0)u.savings=Math.round(u.savings*1.001);
+    u.loans=u.loans||[];
+    u.loans.forEach(L=>{L.amount=Math.round(L.amount*1.005)});
+    const due=u.loans.filter(L=>DB.day>=L.due);
+    due.forEach(L=>{
+      const need=L.amount;
+      if(u.cash>=need){u.cash-=need}
+      else{const left=seizeAssets(u,need);if(left>0){bankrupt(u,key);return}}
+      u.loans=u.loans.filter(x=>x!==L);
+    });
+    if(!DB.users[key])return;
+    // 5. Cho thuê tài sản mỗi phiên
+    let rent=0;for(const id in (u.assets||{})){const a=ASSETS.find(x=>x.id===id);if(a)rent+=(u.assets[id]||0)*a.rent}
+    if(rent>0){u.cash+=rent;u.weekEarn=(u.weekEarn||0)+rent}
+    // 7. Phí vay cổ bán khống + thanh lý
+    (u.shorts||[]).forEach(d=>{if(d.kind==='short'){const fee=Math.round(d.qty*DB.companies.find(x=>x.sym===d.sym).price*0.001);u.cash=Math.max(0,u.cash-fee)}});
+    checkLiquidation(u);
+    if(!DB.users[key])return;
+    u.boughtToday=0;u.realizedToday=0;u.workToday=0;
+    u.quests={day:DB.day,done:{},claimed:{}};
+    u.prevWorth=netWorth(u);
+    checkAchievements(u);
+  });
+  // Giá tài sản chợ nhà/xe biến động ±5%/phiên
+  ASSETS.forEach(a=>{DB.assetPrices[a.id]=Math.max(1000000,Math.round(DB.assetPrices[a.id]*rnd(0.95,1.05)))});
+  // 8+15. Thuê nhân viên trả lương, doanh thu; công ty bán sản phẩm; liên kết tài sản chủ
+  DB.companies.forEach(c=>{
+    if(c.sym==='ETF')return;
+    // lương nhân viên
+    (c.employees||[]).forEach(e=>{
+      if((c.treasury||0)>=e.salary){c.treasury-=e.salary}
+      else{c.debt=(c.debt||0)+(e.salary-(c.treasury||0));c.treasury=0}
+    });
+    c.debt=Math.round((c.debt||0)*1.003);
+    const rev=(c.employees||[]).reduce((s,e)=>s+e.skill*50000,0);
+    c.revenue=(c.revenue||0)+rev;c.treasury=(c.treasury||0)+Math.round(rev*0.4);
+    c.profit=Math.round((c.revenue||0)*0.4-(c.debt||0)*0.003);
+    c.eps=Math.max(1,Math.round(c.profit/10000));c.pe=c.eps>0?Math.round(c.price/c.eps*10)/10:0;
+    // bán sản phẩm mô phỏng: 40% lợi nhuận vào quỹ, không bán được -0,5%
+    const sales=Math.floor(rnd(0,6));c.salesToday=sales;
+    if(sales>0){const gain=sales*(c.products[0]?c.products[0].price:50000)*0.4;c.treasury=(c.treasury||0)+Math.round(gain);c.revenue=(c.revenue||0)+sales*(c.products[0]?c.products[0].price:50000)}
+    else{c.price=Math.max(c.ref*0.93,Math.round(c.price*0.995))}
+    // liên kết tài sản chủ: giá điều chỉnh theo % đổi tài sản chủ x 0,5, tối đa ±5%
+    if(c.founder&&DB.users[c.founder]){
+      const ow=DB.users[c.founder];const nowW=netWorth(ow);
+      if(c.ownerWorthPrev&&c.ownerWorthPrev>0){
+        const ch=(nowW-c.ownerWorthPrev)/c.ownerWorthPrev;
+        const imp=Math.max(-0.05,Math.min(0.05,ch*0.5));
+        c.linkImpact=Math.round(imp*1000)/10;
+        c.price=Math.max(c.ref*0.93,Math.min(c.ref*1.07,Math.round(c.price*(1+imp))));
+      }
+      c.ownerWorthPrev=nowW;
+    }
+    // tin: reset đếm tin theo phiên (đã xử lý trong postNews theo newsDay)
+    if(c.newsDay!==DB.day)c.newsToday=0;
+  });
+  // 9. ETF = trung bình 10 mã dẫn đầu ngành
+  const etf=DB.companies.find(c=>c.sym==='ETF');
+  if(etf){const top=[...DB.companies.filter(c=>c.sym!=='ETF')].sort((a,b)=>b.price-a.price).slice(0,10);const avg=Math.round(top.reduce((s,c)=>s+c.price,0)/Math.max(1,top.length));etf.prev=etf.price;etf.ref=avg;etf.price=avg;etf.change=Math.round((avg-etf.prev)/Math.max(1,etf.prev)*1000)/10}
+  // 12. Thiên tai: ghi rõ tác động theo ngành vào banner
+  if(DB.events[0]&&DB.events[0].day===DB.day){
+    const imp=DISASTER_MAP[DB.events[0].text];
+    if(imp)DB.events[0].text=DB.events[0].text+' ('+Object.entries(imp).map(([s,v])=>s+' '+(v>0?'+':'')+v+'%').join(', ')+')';
+  }
+  // Bot cũng thuê / mua sản phẩm mô phỏng nhẹ
+  DB.bots.forEach(b=>{if(Math.random()<0.2){const c=pick(DB.companies);c.treasury=(c.treasury||0)+Math.round(c.price*2)}});
+  saveDB();
+}
+const _advanceDayOrig=advanceDay;
+advanceDay=function(){_advanceDayOrig();dailyExtras()};
+/* ---- 16. Nâng tài sản lên 100 tỷ — CHỈ @hagiabinh ---- */
+function boostTo100B(){
+  if(me!=='hagiabinh'){alert('Chức năng nâng tài sản lên 100 tỷ chỉ dành cho tài khoản chủ sàn.');return}
+  const u=user();if(!u)return;
+  const target=100000000000;const cur=netWorth(u);const diff=target-cur;
+  if(diff<=0){alert('Tài sản của bạn đã >= 100 tỷ rồi!');return}
+  u.cash+=diff;
+  DB.trades.unshift({user:me,type:'boost',text:'Nâng tổng tài sản lên 100 tỷ',amount:diff,day:DB.day,time:Date.now()});
+  saveDB();render();
+}
+
+/* ---- Giao diện mở rộng ---- */
+function bankHTML(){
+  const u=user();let h=headerHTML();
+  h+=`<div class="card"><h2>🏦 Ngân hàng & Tài sản</h2>
+  <p>Tiền gửi tiết kiệm: <b class="gold">${fmt(u.savings||0)}</b> · Lãi 0,1%/phiên</p>
+  <p>Tiền mặt: <b>${fmt(u.cash)}</b> · Tổng tài sản: <b>${fmt(netWorth(u))}</b></p>
+  <div class="row"><input id="bkAmt" type="number" placeholder="Số tiền" style="width:160px"><button class="btnG" onclick="bankDeposit(+document.getElementById('bkAmt').value)">Gửi tiết kiệm</button><button class="btn2" onclick="bankWithdraw(+document.getElementById('bkAmt').value)">Rút tiết kiệm</button></div>
+  <h3>💳 Vay tiền (tối đa 2x tài sản, lãi 0,5%/phiên, kỳ hạn 7 phiên)</h3>
+  <p class="mut">Hạn mức vay của bạn: <b>${fmt(netWorth(u)*2)}</b>. Quá hạn không trả sẽ bị tịch thu tiền → cổ phiếu → nhà/xe, thiếu nữa thì phá sản xóa tài khoản.</p>
+  <div class="row"><input id="loanAmt" type="number" placeholder="Số tiền vay" style="width:160px"><button class="btn" onclick="bankBorrow(+document.getElementById('loanAmt').value)">Vay ngay</button></div>
+  ${(u.loans||[]).map((L,i)=>`<p>• Khoản vay <b>${fmt(L.amount)}</b> · đáo hạn phiên ${L.due} · lãi 0,5%/phiên <button class="btn2" onclick="bankRepay(${i})">Trả nợ</button></p>`).join('')||'<p class="mut">Chưa có khoản vay nào.</p>'}
+  <h3>📊 Vị thế bán khống & hợp đồng tương lai</h3>
+  ${(u.shorts||[]).map(d=>{const c=DB.companies.find(x=>x.sym===d.sym);const pnl=d.kind==='short'?(d.entry-c.price)*d.qty:(c.price-d.entry)*d.qty;return `<p>• ${d.kind==='short'?'Bán khống':'Tương lai'} <b>${d.sym}</b> ${d.qty} cp · vào ${fmt(d.entry)} · x${d.lev} · ký quỹ ${fmt(d.margin)} · lãi/lỗ hiện tại <b class="${pnl>=0?'up':'down'}">${pnl>=0?'+':''}${fmt(pnl)}</b> <button class="btn2" onclick="closeDeriv('${d.id}')">Đóng vị thế</button></p>`}).join('')||'<p class="mut">Chưa có vị thế nào. Mở ở mục chi tiết cổ phiếu bên Bảng giá.</p>'}
+  </div>`;
+  return h;
+}
+function questsHTML(){
+  const u=user();if(u.quests.day!==DB.day)u.quests={day:DB.day,done:{},claimed:{}};
+  let h=headerHTML();
+  h+=`<div class="card"><h2>🎯 Nhiệm vụ ngày (phiên ${DB.day})</h2>`;
+  h+=QUEST_DEFS.map(q=>{const done=questDone(u,q.id);const claimed=u.quests.claimed[q.id];return `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:10px 0"><div><b>${done?'✅':'⬜'} ${q.name}</b><br><span class="mut">${q.desc} · Thưởng ${fmt(q.reward)}</span></div><button class="btn" ${claimed?'disabled':''} onclick="claimQuest('${q.id}')">${claimed?'Đã nhận':done?'Nhận thưởng':'Chưa xong'}</button></div>`}).join('');
+  h+=`</div><div class="card"><h2>🏅 Thành tựu vĩnh viễn</h2>`;
+  h+=ACH_DEFS.map(a=>{const got=u.achievements.includes(a.id);const claimed=u.achClaimed[a.id];return `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:10px 0"><div><b>${got?'🏅':'🔒'} ${a.name}</b><br><span class="mut">${a.desc} · Thưởng ${fmt(a.reward)}</span></div><button class="btn" ${claimed?'disabled':''} onclick="claimAch('${a.id}')">${claimed?'Đã nhận':got?'Nhận thưởng':'Chưa đạt'}</button></div>`}).join('');
+  h+=`<p class="mut">Danh hiệu của bạn: ${(u.titles||[]).join(', ')||'chưa có'} · Huy hiệu hiện ở hồ sơ cá nhân khi người khác bấm vào tên bạn.</p></div>`;
+  return h;
+}
+function assetsHTML(){
+  const u=user();let h=headerHTML();
+  h+=`<div class="card"><h2>🏠 Chợ nhà & xe — mua, cho thuê, bán lại theo giá thị trường</h2><p class="mut">Giá biến động ±5%/phiên. Cho thuê thu tiền mỗi phiên mới. Giá trị tài sản tính vào tổng tài sản.</p><table><tr><th>Tài sản</th><th>Giá thị trường</th><th>Cho thuê/phiên</th><th>Bạn có</th><th></th></tr>`;
+  h+=ASSETS.map(a=>`<tr><td><b>${a.name}</b></td><td>${fmt(DB.assetPrices[a.id])}</td><td>${fmt(a.rent)}</td><td>${u.assets[a.id]||0}</td><td><button class="btnG" onclick="buyAsset('${a.id}',1)">Mua</button> <button class="btnR" onclick="sellAsset('${a.id}',1)">Bán</button></td></tr>`).join('');
+  h+=`</table><p>Tổng giá trị tài sản đang giữ: <b>${fmt(assetValue(u))}</b></p></div>`;
+  return h;
+}
+function fundsHTML(){
+  const u=user();let h=headerHTML();
+  h+=`<div class="card"><h2>📊 Quỹ đầu tư & ETF</h2>
+  <p class="mut">ETF thị trường (mã <b>ETF</b> trên bảng giá) = trung bình giá 10 mã dẫn đầu ngành, hiện tại <b>${fmt((DB.companies.find(c=>c.sym==='ETF')||{price:0}).price)}</b>. Mở quỹ, góp vốn theo NAV, quản lý quỹ giao dịch thay, rút vốn theo NAV.</p>
+  <input id="fundName" placeholder="Tên quỹ mới, vd: Quỹ Tăng Trưởng"><button class="btn" onclick="createFund(document.getElementById('fundName').value)">Mở quỹ đầu tư</button></div>`;
+  h+=DB.funds.map(f=>{const nav=fundNAV(f);return `<div class="card"><h3>💼 ${f.name} · Quản lý: @${f.manager} · NAV ${fmt(nav)}/chứng chỉ</h3>
+  <p class="mut">Tiền mặt quỹ ${fmt(f.cash||0)} · Bạn giữ ${u.fundUnits[f.id]||0} chứng chỉ (${fmt((u.fundUnits[f.id]||0)*nav)}) · Cổ tức chảy vào quỹ.</p>
+  <div class="row"><input id="fc-${f.id}" type="number" placeholder="Số tiền góp" style="width:150px"><button class="btnG" onclick="fundContribute('${f.id}',+document.getElementById('fc-${f.id}').value)">Góp vốn</button><button class="btn2" onclick="fundRedeem('${f.id}',+document.getElementById('fc-${f.id}').value/10000)">Rút vốn</button></div>
+  ${f.manager===me?`<div class="row" style="margin-top:6px"><select id="ft-${f.id}" style="width:130px">${DB.companies.map(c=>`<option value="${c.sym}">${c.sym}</option>`).join('')}</select><input id="fq-${f.id}" type="number" value="10" style="width:90px"><button class="btn" onclick="fundTrade('${f.id}',document.getElementById('ft-${f.id}').value,+document.getElementById('fq-${f.id}').value)">Quỹ mua</button></div>`:''}
+  <p class="mut">Danh mục quỹ: ${Object.entries(f.holdings||{}).map(([s,q])=>s+' '+q+' cp').join(', ')||'chưa có'}</p></div>`}).join('')||'<div class="card"><p class="mut">Chưa có quỹ nào — hãy mở quỹ đầu tiên!</p></div>';
+  return h;
+}
+function cofundHTML(){
+  const u=user();let h=headerHTML();
+  h+=`<div class="card"><h2>🤝 Góp vốn chung mở công ty</h2><p class="mut">Nhiều người góp chung, đủ 20% vốn điều lệ thì IPO lên sàn, 51% cổ phần sáng lập chia theo tỷ lệ góp vốn.</p>
+  <input id="cfName" placeholder="Tên dự án công ty"><input id="cfSym" placeholder="Mã, vd: BMS" style="margin-top:6px"><input id="cfCap" type="number" placeholder="Vốn điều lệ" style="margin-top:6px">
+  <button class="btn" style="margin-top:6px" onclick="createCofund(document.getElementById('cfName').value,document.getElementById('cfSym').value,+document.getElementById('cfCap').value||10000000)">Tạo dự án góp vốn</button></div>`;
+  h+=DB.cofunds.map(cf=>`<div class="card"><h3>${cf.name} (${cf.sym}) — ${cf.status==='ipo'?'✅ Đã IPO':'Đang góp vốn'}</h3>
+  <p>Vốn điều lệ ${fmt(cf.capital)} · Cần góp ${fmt(cf.capital*0.2)} · Đã góp <b>${fmt(cf.raised)}</b> (${Math.round(cf.raised/(cf.capital*0.2)*100)}%) · Bạn đã góp ${fmt(cf.contributors[me]||0)}</p>
+  ${cf.status==='open'?`<div class="row"><input id="cc-${cf.id}" type="number" placeholder="Số tiền góp" style="width:150px"><button class="btnG" onclick="contributeCofund('${cf.id}',+document.getElementById('cc-${cf.id}').value)">Góp vốn</button></div>`:''}
+  <p class="mut">Người góp: ${Object.entries(cf.contributors).map(([w,a])=>w+' '+fmt(a)).join(', ')}</p></div>`).join('')||'<div class="card"><p class="mut">Chưa có dự án góp vốn nào.</p></div>';
+  return h;
+}
+function profileHTML(){
+  const key=viewProfile;const u=DB.users[key];const bot=DB.bots.find(b=>b.user===key);
+  const p=u||bot;if(!p)return headerHTML()+'<div class="card"><p>Không tìm thấy người chơi này.</p></div>';
+  const worth=u?netWorth(u):worthOf({cash:p.cash,holdings:p.holdings});
+  let h=headerHTML();
+  h+=`<div class="card"><button class="btn2" onclick="tab='leaderboard';render()">← Quay lại</button><h2>👤 Hồ sơ @${key}</h2><div class="avatarBox">${avatarSVG(u?u.avatar:{gender:'nam',skin:'#f2c9a0',hair:'#222',shirt:'#2ea043',pants:'#3355aa',outfit:'Áo thun',outfits:['Áo thun'],house:0,vehicle:null})}</div>
+  <p><b>${p.displayName||p.name}</b> ${bot?'<span class="pill">BOT</span>':''}</p>
+  <p>Tiền mặt: <b>${fmt(p.cash)}</b> · Giá trị cổ phiếu: <b>${fmt(worth-p.cash)}</b> · Tổng tài sản: <b class="gold">${fmt(worth)}</b></p>
+  ${u?`<p>Danh hiệu: ${(u.titles||[]).join(', ')||'chưa có'} · Huy hiệu: ${(u.achievements||[]).map(a=>ACH_DEFS.find(x=>x.id===a)?ACH_DEFS.find(x=>x.id===a).name:a).join(', ')||'chưa có'}</p>`:''}
+  <h3>Cổ phiếu đang giữ</h3>${Object.entries(p.holdings||{}).map(([s,q])=>{const c=DB.companies.find(x=>x.sym===s);return c?`<p>• <b>${s}</b> ${q} cp — ${fmt(q*c.price)}</p>`:''}).join('')||'<p class="mut">Không giữ cổ phiếu nào.</p>'}
+  <h3>Công ty sở hữu</h3>${u?(u.companies||[]).map(s=>{const c=DB.companies.find(x=>x.sym===s);return c?`<p>• <b>${s}</b> ${c.name}</p>`:''}).join('')||'<p class="mut">Không có công ty.</p>':'<p class="mut">—</p>'}
+  <h3>Góp vốn chung</h3>${u?DB.cofunds.filter(cf=>cf.contributors[key]).map(cf=>`<p>• ${cf.name} (${cf.sym}): ${fmt(cf.contributors[key])}</p>`).join('')||'<p class="mut">Không góp vốn dự án nào.</p>':'<p class="mut">—</p>'}
+  ${key!==me?`<button class="btn" onclick="tab='chat';render();alert('Chat riêng: nhắn tin trong mục Chat thế giới, ghi tên @${key} để trò chuyện.')">💬 Nhắn riêng @${key}</button>`:''}
+  </div>`;
+  return h;
+}
+
+/* ---- Ghi đè giao diện chính ---- */
+function marketHTML(){
+  let h=headerHTML();
+  h+=`<div class="card"><h2>📈 Bảng giá</h2><table><tr><th>Mã</th><th>Công ty</th><th>Giá</th><th>%</th><th>P/E</th></tr>`;
+  DB.companies.forEach(c=>{
+    const pe=c.eps?Math.round(c.price/Math.max(1,c.eps)*10)/10:0;
+    h+=`<tr class="stock" onclick="selSym='${c.sym}';tab='detail';render()"><td><b>${c.sym}</b>${c.founder?'<br><span class="mut">chủ @'+c.founder+'</span>':''}</td><td>${c.name}<br><span class="mut">${c.sector}${c.sym==='ETF'?' · trung bình 10 mã dẫn đầu':''}</span></td><td><b>${fmt(c.price)}</b></td><td class="${c.change>=0?'up':'down'}">${c.change>=0?'▲':'▼'} ${c.change.toFixed(2)}%</td><td>${pe||'—'}</td></tr>`;
+  });
+  h+=`</table><p class="mut">Biên độ ±7%/phiên · Phí giao dịch 0,15% · Nến 1 giây: mỗi cây nến là 1 giây, giá giao dịch lấy theo nến giây mới nhất</p></div>`;
+  h+=`<div class="card"><h2>💼 Làm việc kiếm tiền</h2><p>Công việc của bạn: <b>${JOBS.find(j=>j.id===user().job).name} — ${fmt(JOBS.find(j=>j.id===user().job).wage)}/giờ</b> (đã làm ${user().workToday||0}/8 giờ hôm nay)</p><div class="row">${[1,2,4,8].map(x=>`<button class="btn2" onclick="workHours(${x})">Làm ${x} giờ</button>`).join('')}</div></div>`;
+  return h;
+}
+function detailHTML(){
+  const c=DB.companies.find(x=>x.sym===selSym);const u=user();const hold=u.holdings[selSym]||0;
+  const pe=c.eps?Math.round(c.price/Math.max(1,c.eps)*10)/10:0;
+  let h=headerHTML();
+  h+=`<div class="card"><button class="btn2" onclick="tab='market';render()">← Bảng giá</button>
+  <h2>${c.sym} — ${c.name}</h2><p class="mut">${c.sector} · Cổ tức ${fmt(c.div)}/năm · Quỹ công ty ${fmt(c.treasury||0)} ${c.founder?('· Chủ: <a href="#" onclick="viewProfile=\''+c.founder+'\';tab=\'profile\';render();return false">@'+c.founder+'</a>'):''}</p>
+  <p class="mut">📊 Quý ${DB.quarter.num}: Doanh thu ${fmt(c.revenue||0)} · Lợi nhuận ${fmt(c.profit||0)} · Nợ ${fmt(c.debt||0)} · EPS ${fmt(c.eps||0)} · P/E ${pe||'—'} ${c.linkImpact?('· Ảnh hưởng từ tài sản chủ: '+(c.linkImpact>0?'+':'')+c.linkImpact+'%'):''}</p>
+  <canvas id="chart"></canvas>
+  <p class="mut">Giá live (nến 1 giây): <b id="liveP">${fmt(tickPrice[selSym])}</b> · Mở ${fmt(c.open)} · Cao ${fmt(c.high)} · Thấp ${fmt(c.low)} · Mỗi cây nến = 1 giây, nhãn giờ hh:mm:ss</p>
+  <p>Bạn đang giữ: <b>${hold} cp</b> (${fmt(hold*c.price)})</p>
+  <div class="row"><input id="qty" type="number" value="10" style="width:110px"><button class="btnG" onclick="buy('${c.sym}',+document.getElementById('qty').value)">Mua</button><button class="btnR" onclick="sell('${c.sym}',+document.getElementById('qty').value)">Bán</button></div>
+  ${u.sellLockUntil&&u.sellLockUntil>=DB.day&&c.founder===me?`<p class="down">🔒 Bạn đang bị khóa bán ${c.sym} tới hết phiên ${u.sellLockUntil} (chống thao túng sau khi đăng tin tốt).</p>`:''}
+  <h3>🛍️ Sản phẩm công ty (40% lợi nhuận vào quỹ, không bán được thì giá -0,5%/phiên)</h3>
+  <p>${c.products[0].name} — ${fmt(c.products[0].price)} · Đã bán phiên này: ${c.salesToday||0} <button class="btnG" onclick="buyProduct('${c.sym}')">Mua sản phẩm</button></p>
+  <h3>⏰ Lệnh chờ (mua giới hạn / cắt lỗ / chốt lời)</h3>
+  <div class="row"><select id="ot" style="width:130px"><option value="limit">Mua giới hạn</option><option value="stoploss">Cắt lỗ</option><option value="takeprofit">Chốt lời</option></select><input id="op" type="number" placeholder="Giá" style="width:120px"><input id="oq" type="number" value="10" style="width:90px"><button class="btn" onclick="placeOrder('${c.sym}',document.getElementById('ot').value,+document.getElementById('op').value,+document.getElementById('oq').value)">Đặt lệnh</button></div>
+  ${(u.orders||[]).filter(o=>o.sym===c.sym).map(o=>`<p>• ${o.type==='limit'?'Mua giới hạn':o.type==='stoploss'?'Cắt lỗ':'Chốt lời'} ${o.qty} cp @ ${fmt(o.price)} <button class="btn2" onclick="cancelOrder('${o.id}')">Hủy</button></p>`).join('')||'<p class="mut">Chưa có lệnh chờ cho mã này.</p>'}
+  <h3>📉 Bán khống & hợp đồng tương lai (đòn bẩy x1–x10, thanh lý khi lỗ 90% ký quỹ)</h3>
+  <div class="row"><select id="dk" style="width:150px"><option value="short">Bán khống</option><option value="future">Tương lai (mua lên)</option></select><input id="dq" type="number" value="10" style="width:90px"><input id="dl" type="number" value="5" min="1" max="10" style="width:70px"><button class="btnR" onclick="openDeriv('${c.sym}',document.getElementById('dk').value,+document.getElementById('dq').value,+document.getElementById('dl').value)">Mở vị thế</button></div>
+  <p class="mut">Phí vay cổ bán khống 0,1%/phiên. Xem vị thế đang mở ở mục Ngân hàng.</p>
+  ${c.founder===me?`<h3>👥 Nhân viên của công ty (lương trả mỗi phiên từ quỹ, thiếu thành nợ lãi 0,3%/phiên)</h3>
+  ${(c.employees||[]).map((e,i)=>`<p>• ${e.who} · kỹ năng ${e.skill}/10 · lương ${fmt(e.salary)}/phiên <button class="btn2" onclick="fireEmployee('${c.sym}',${i})">Sa thải</button></p>`).join('')||'<p class="mut">Chưa thuê ai.</p>'}
+  <div class="row"><input id="hireName" placeholder="Tên người/bot, vd: bot001" style="width:170px"><input id="hireSkill" type="number" value="5" min="1" max="10" style="width:70px"><button class="btn" onclick="hireEmployee('${c.sym}',document.getElementById('hireName').value||'bot001',+document.getElementById('hireSkill').value)">Thuê nhân viên</button></div>`:''}
+  <h3>🤝 M&A — thâu tóm công ty này</h3>
+  <p class="mut">Bạn nắm ${hold} cp (${Math.round(hold/Math.max(1,Object.values(DB.users).reduce((s,uu)=>s+(uu.holdings[c.sym]||0),0)+DB.bots.reduce((s,b)=>s+(b.holdings[c.sym]||0),0))*100)}% tổng lượng lưu hành). Nắm &gt;50% mới được đòi quyền kiểm soát.</p>
+  <div class="row"><button class="btn2" onclick="forceTakeover('${c.sym}')">Đòi quyền kiểm soát (&gt;50%)</button><select id="moType" style="width:130px"><option value="cash">Tiền mặt</option><option value="swap">Hoán đổi cổ phiếu</option></select><input id="moPrice" type="number" placeholder="Giá chào mua/cp" style="width:150px"><button class="btn" onclick="makeOffer('${c.sym}',document.getElementById('moType').value,+document.getElementById('moPrice').value)">Đề nghị thâu tóm</button></div>
+  <h3>📰 Tin tức công ty</h3>
+  ${(c.news||[]).map(n=>`<p>• <b>${n.good?'Tin tốt':'Tin xấu'}</b> ${n.title} — ${n.impact>0?'+':''}${n.impact}% · phiên ${n.day} · bởi ${n.by} · phí ${fmt(n.fee||0)}</p>`).join('')||'<p class="mut">Chưa có tin nào.</p>'}
+  ${c.founder===me?`<h3>Đăng tin (tối đa 2 tin/phiên, phí 0,2% vốn hóa, tối thiểu 100.000đ, tối đa 10.000.000đ; đăng nhiều thì tác động giảm dần)</h3><input id="nt" placeholder="Tiêu đề tin..."><div class="row"><button class="btnG" onclick="postNews('${c.sym}',true,document.getElementById('nt').value||'Tin tốt')">Tin tốt · giá lên</button><button class="btnR" onclick="postNews('${c.sym}',false,document.getElementById('nt').value||'Tin xấu')">Tin xấu · giá xuống</button></div>`:''}
+  </div>`;
+  return h;
+}
+function companyHTML(){
+  const u=user();let h=headerHTML();
+  h+=`<div class="card"><h2>🏢 Mở công ty & IPO</h2><p class="mut">Góp 20% vốn điều lệ, nắm 51% cổ phần sáng lập (5.100/10.000 cp), 49% còn lại chào bán ra công chúng.</p>
+  <input id="cname" placeholder="Tên công ty, vd: Bánh Mì Sài Gòn"><input id="csym" placeholder="Mã, vd: BMS" style="margin-top:6px"><input id="ccap" type="number" placeholder="Vốn điều lệ, vd: 10000000" style="margin-top:6px">
+  <div class="row" style="margin-top:8px"><button class="btn" onclick="createCompany(document.getElementById('cname').value||'Công ty mới',document.getElementById('csym').value||'NEW',+document.getElementById('ccap').value||10000000)">Mở công ty & IPO lên sàn</button></div>
+  <h3>Công ty của bạn</h3>${(u.companies||[]).map(s=>{const c=DB.companies.find(x=>x.sym===s);return c?`<p>• <b>${s}</b> ${c.name} — giá ${fmt(c.price)} · quỹ ${fmt(c.treasury||0)} · nợ ${fmt(c.debt||0)} · bạn giữ ${u.holdings[s]||0} cp · nhân viên ${(c.employees||[]).length} người</p>`:''}).join('')||'<p class="mut">Chưa mở công ty nào.</p>'}
+  <h3>Bơm / rút vốn công ty</h3><p class="mut">Chủ công ty bơm tiền mặt vào quỹ để đẩy giá lên (tối đa +5%/lần), hoặc rút ra làm giá giảm.</p>
+  <div class="row"><input id="pumpAmt" type="number" placeholder="Số tiền" style="width:160px"><button class="btnG" onclick="pump(1)">Bơm vốn</button><button class="btnR" onclick="pump(-1)">Rút vốn</button></div>
+  <h3>🤝 Đề nghị thâu tóm gửi đến bạn</h3>
+  ${DB.maOffers.filter(o=>{const t=DB.companies.find(c=>c.sym===o.target);return t&&t.founder===me&&o.status==='pending'}).map(o=>`<p>• <b>${o.buyer}</b> muốn thâu tóm <b>${o.target}</b> bằng ${o.type==='cash'?'tiền mặt':'hoán đổi cổ phiếu'} giá ${fmt(o.price)}/cp <button class="btnG" onclick="respondOffer('${o.id}',true)">Đồng ý</button> <button class="btnR" onclick="respondOffer('${o.id}',false)">Từ chối</button></p>`).join('')||'<p class="mut">Không có đề nghị nào đang chờ.</p>'}
+  <h3>📊 Báo cáo tài chính quý ${DB.quarter.num} (1 quý = 30 phiên)</h3>
+  ${DB.companies.slice(0,12).map(c=>`<p>• <b>${c.sym}</b> Doanh thu ${fmt(c.revenue||0)} · Lợi nhuận ${fmt(c.profit||0)} · Nợ ${fmt(c.debt||0)} · EPS ${fmt(c.eps||0)} · P/E ${c.eps?Math.round(c.price/Math.max(1,c.eps)*10)/10:'—'}</p>`).join('')}
+  </div>`;
+  return h;
+}
+function leaderboardHTML(){
+  let h=headerHTML();
+  const all=allPlayers().map(p=>({...p,worth:worthOf(p)}));
+  all.sort((a,b)=>b.worth-a.worth);
+  h+=`<div class="card"><h2>🏆 Người nhiều tiền nhất (Top 20)</h2><p class="mut">Bấm vào tên người chơi để xem hồ sơ: nhân vật, tiền, cổ phiếu, công ty của họ.</p><table>`;
+  all.slice(0,20).forEach((p,i)=>{h+=`<tr><td class="rank${i+1}">${i+1}</td><td><a href="#" onclick="viewProfile='${p.key}';tab='profile';render();return false">${p.name}</a> ${p.isBot?'<span class="pill">BOT</span>':''} ${p.key===me?'<span class="pill" style="color:#f5b301">BẠN</span>':''}</td><td><b>${fmt(p.worth)}</b></td></tr>`});
+  h+=`</table><p class="mut">Hạng của bạn: ${all.findIndex(p=>p.key===me)+1||'—'}</p></div>`;
+  const wk=[...all].sort((a,b)=>b.week-a.week);
+  h+=`<div class="card"><h2>💰 Kiếm tiền tuần này nhiều nhất (7 phiên gần nhất)</h2><table>`;
+  wk.slice(0,20).forEach((p,i)=>{h+=`<tr><td class="rank${i+1}">${i+1}</td><td><a href="#" onclick="viewProfile='${p.key}';tab='profile';render();return false">${p.name}</a> ${p.isBot?'<span class="pill">BOT</span>':''} ${p.key===me?'<span class="pill" style="color:#f5b301">BẠN</span>':''}</td><td><b>${fmt(p.week)}</b></td></tr>`});
+  h+=`</table></div>`;
+  const seasonRanked=all.map(p=>{const start=(DB.season.start[p.key]!==undefined&&DB.season.start[p.key]!==null)?DB.season.start[p.key]:p.worth;return {...p,growth:start>0?(p.worth-start)/start:0}}).sort((a,b)=>b.growth-a.growth);
+  h+=`<div class="card"><h2>🏆 Mùa giải tháng — xếp hạng theo tăng trưởng tài sản so với mốc đầu mùa</h2><table>`;
+  seasonRanked.slice(0,10).forEach((p,i)=>{h+=`<tr><td>${i+1}</td><td>${p.name} ${p.key===me?'<span class="pill" style="color:#f5b301">BẠN</span>':''}</td><td><b class="${p.growth>=0?'up':'down'}">${p.growth>=0?'+':''}${(p.growth*100).toFixed(1)}%</b></td></tr>`});
+  h+=`</table><p class="mut">Hết tháng, top 3 nhận 10tr / 5tr / 2tr + danh hiệu Vô địch / Á quân / Quý quân. Mùa trước: ${DB.seasonHistory[0]?DB.seasonHistory[0].top.map((t,i)=>'#'+(i+1)+' '+t.name).join(', '):'chưa có'}</p></div>`;
+  return h;
+}
+function chatHTML(){
+  let h=headerHTML();
+  h+=`<div class="card"><h2>💬 Chat thế giới</h2><div id="chatBox" style="max-height:300px;overflow-y:auto">`;
+  h+=DB.chat.slice(-30).map(m=>`<p><b>${m.from}${m.isBot?' <span class="pill">BOT</span>':''}</b>: ${m.text}</p>`).join('');
+  h+=`</div><div class="row" style="margin-top:8px"><input id="chatIn" placeholder="Nhắn gì đó..."><button class="btn" onclick="sendChat()">Gửi</button></div>
+  <p class="mut">Bấm vào tên người chơi ở bảng Vinh danh để xem hồ sơ và nhắn riêng.</p></div>`;
+  return h;
+}
+function accountHTML(){
+  const u=user();let h=headerHTML();
+  h+=`<div class="card"><h2>👤 Tài khoản</h2><p>Tên đăng nhập: <b>@${me}</b></p><p>Tên hiển thị: <b>${u.displayName}</b></p>
+  <p>Công việc: <b>${JOBS.find(j=>j.id===u.job).name}</b> — ${fmt(JOBS.find(j=>j.id===u.job).wage)}/giờ (random khi tạo acc, không đổi được)</p>
+  <p>Tổng tài sản: <b>${fmt(netWorth(u))}</b> · Tiết kiệm: ${fmt(u.savings||0)} · Vay: ${(u.loans||[]).length} khoản · Tài sản nhà/xe: ${fmt(assetValue(u))}</p>
+  <p>Danh hiệu: ${(u.titles||[]).join(', ')||'chưa có'} · Huy hiệu: ${(u.achievements||[]).map(a=>{const d=ACH_DEFS.find(x=>x.id===a);return d?d.name:a}).join(', ')||'chưa có'}</p>
+  ${me==='hagiabinh'?`<div class="card" style="margin:10px 0"><h3>👑 Chủ sàn</h3><p class="mut">Đưa tổng tài sản của bạn về đúng mốc 100 tỷ đồng (ghi vào lịch sử là "Nâng tổng tài sản lên 100 tỷ", không tính vào thu nhập tuần).</p><button class="btn" onclick="boostTo100B()">Nâng tài sản lên 100 tỷ</button></div>`:''}
+  <input id="dn" placeholder="Tên hiển thị mới"><button class="btn2" onclick="user().displayName=document.getElementById('dn').value||user().displayName;saveDB();render()">Đổi tên hiển thị</button>
+  <div class="row" style="margin-top:10px"><button class="btnR" onclick="me=null;localStorage.removeItem('dttc_me');location.reload()">Đăng xuất</button></div>
+  <p class="mut">Tài khoản lưu trên máy này (localStorage). Đăng nhập lại bằng đúng tên + mật khẩu là còn nguyên tiền và cổ phiếu.</p></div>`;
+  return h;
+}
+TABS.push(['bank','🏦 Ngân hàng'],['quests','🎯 Nhiệm vụ'],['assets','🏠 Chợ nhà xe'],['funds','📊 Quỹ & ETF'],['cofund','🤝 Góp vốn']);
+function render(){
+  newDayIfNeeded();
+  const app=document.getElementById('app');
+  if(!me){app.innerHTML=authHTML();document.getElementById('tabs').innerHTML='';return}
+  if(DB.users[me]===undefined){me=null;localStorage.removeItem('dttc_me');app.innerHTML='<div class="banner" style="margin:20px">Tài khoản của bạn đã NGỦM vì quá 3 phiên không ăn. Hãy tạo acc mới.</div>'+authHTML();return}
+  checkAchievements(user());
+  const views={market:marketHTML,detail:detailHTML,portfolio:portfolioHTML,character:characterHTML,shop:shopHTML,company:companyHTML,leaderboard:leaderboardHTML,chat:chatHTML,account:accountHTML,bank:bankHTML,quests:questsHTML,assets:assetsHTML,funds:fundsHTML,cofund:cofundHTML,profile:profileHTML};
+  app.innerHTML=(views[tab]||marketHTML)();
+  document.getElementById('tabs').innerHTML=TABS.map(([k,l])=>`<button class="${tab===k||(tab==='detail'&&k==='market')||(tab==='profile'&&k==='leaderboard')?'on':''}" onclick="tab='${k}';render()">${l}</button>`).join('');
+  drawChart();
+  const cb=document.getElementById('chatBox');if(cb)cb.scrollTop=cb.scrollHeight;
+}
+setInterval(candleTick,1000);
+setInterval(checkOrders,5000);
+migrateDB();
+render();
+</script>
+
